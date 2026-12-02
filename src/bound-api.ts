@@ -30,7 +30,7 @@
 // there is nothing to bind, and `api.customerId(orgId)` is the one line that gets
 // you from one to the other. Importing them from the root is already the short way.
 
-import { enforceAccess, enforceAdmin, enforceCredits, enforceMember, isInternalOrg } from "./auth.js";
+import { enforceAccess, enforceAdmin, enforceCredits, enforceMember, isBillingExempt } from "./auth.js";
 import {
   ensureStripeCustomer,
   getBillingCustomerId,
@@ -187,8 +187,11 @@ export function createBoundApi(deps: BoundApiDeps) {
       ensureStripeCustomer(adapter, orgId, email, config),
     /** The org's Stripe customer if it already has one, else null — no creation. */
     customerIdIfAny: (orgId: string) => getBillingCustomerId(adapter, orgId),
-    /** Unmetered internal org (a domain in `config.internalDomains`). */
-    isInternal: (orgId: string) => isInternalOrg(adapter, orgId, config.internalDomains),
+    /** Billing-exempt (unmetered): the `billingExempt` org flag, or a verified domain in
+     *  `config.internalDomains`. */
+    isBillingExempt: (orgId: string) => isBillingExempt(adapter, orgId, config.internalDomains),
+    /** @deprecated Use `isBillingExempt` (same answer). */
+    isInternal: (orgId: string) => isBillingExempt(adapter, orgId, config.internalDomains),
 
     /** Which plan the org is on, by the same resolver the meter uses. */
     plan: planOf,

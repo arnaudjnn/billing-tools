@@ -659,7 +659,7 @@ parameter is typed structurally (`CommandLike`).
 | `baseUrl` | required | Checkout success/cancel + portal return URLs |
 | `currency` | `"usd"` | Stripe currency |
 | `freeCredits` | `100` | Welcome credit on first customer creation |
-| `internalDomains` | `[]` | Orgs with these **verified** WorkOS domains are unmetered (see `internalDomainsFromEnv`) |
+| `internalDomains` | `[]` | Orgs with these **verified** WorkOS domains are unmetered (see `internalDomainsFromEnv`). One org can also be exempted on its own with org metadata `billingExempt: "true"` (an operator sets it in WorkOS; the library never writes it). Both are answered by `isBillingExempt(adapter, orgId, domains)`, also `billing.isBillingExempt(orgId)` |
 | `messages` | `DEFAULT_MESSAGES` | Override the library's own strings (refusals, basket problems, plan tables) once, for the whole deployment. What a REFUSED caller reads comes back in them through the API and CLI too |
 | `spendLimit.defaultCredits` | `null` | The monthly ceiling a customer who set none is held to. The METER reads it, so it is a real limit and not a placeholder a settings page shows |
 | `spendLimit.required` | `false` | Refuse `set_spend_controls` clearing the ceiling |

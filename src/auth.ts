@@ -328,7 +328,24 @@ export async function enforceMember(
   };
 }
 
-export async function isInternalOrg(
+/** The org metadata key that waives billing for an org: `billingExempt: "true"`. Set
+ *  by an operator (the WorkOS dashboard or API) for testers, partners, demos — never
+ *  by this library, which writes only its own fixed keys, so a customer cannot grant
+ *  it to themselves (`tests/billing-exempt.test.mjs` pins that nothing in src/ writes
+ *  it). Remove the key, or set anything but "true", to bill the org again. */
+export const BILLING_EXEMPT_METADATA_KEY = "billingExempt";
+
+/**
+ * Is this org billing-exempt — unmetered: no wallet, no ledger, no rate limit, no alert?
+ *
+ * Two ways in, one answer:
+ *  - the org carries `billingExempt: "true"` in its metadata (an operator's flag, per org);
+ *  - the org owns a VERIFIED domain in `config.internalDomains` (`INTERNAL_ORG_DOMAINS`:
+ *    the operator's own company, every workspace on its domain at once).
+ * A domain merely claimed (pending, failed) is not ownership, and an org with neither is
+ * billed like any other.
+ */
+export async function isBillingExempt(
   adapter: BillingAdapter,
   orgId: string,
   internalDomains: string[],
@@ -338,13 +355,24 @@ export async function isInternalOrg(
   // otherwise matched nothing — or, for an empty entry, an org reporting an empty domain.
   const norm = (d: string) => d.trim().toLowerCase();
   const set = new Set(internalDomains.map(norm).filter(Boolean));
+  const facts = adapter.getOrgExemptionFacts
+    ? await adapter.getOrgExemptionFacts(orgId)
+    : {
+        // No list configured: the domains are not even asked for.
+        verifiedDomains: set.size ? await adapter.getOrgDomains(orgId) : [],
+        metadata: adapter.getOrgMetadata ? await adapter.getOrgMetadata(orgId) : {},
+      };
+  if (String(facts.metadata?.[BILLING_EXEMPT_METADATA_KEY] ?? "").trim().toLowerCase() === "true") return true;
   if (set.size === 0) return false;
-  const domains = await adapter.getOrgDomains(orgId);
-  return domains.some((d) => {
+  return facts.verifiedDomains.some((d) => {
     const n = norm(d);
     return n !== "" && set.has(n);
   });
 }
+
+/** @deprecated The old name, from when the verified domain was the only way in. Use
+ *  `isBillingExempt`, which also honours the `billingExempt` org flag. */
+export const isInternalOrg = isBillingExempt;
 
 // Metering gate for paid tools. Free (cost 0), Stripe-unset, and internal orgs
 // are skipped. Otherwise deduct from the org's credit balance and fire
@@ -358,7 +386,7 @@ export async function enforceCredits(
 ): Promise<ToolErrorResult | null> {
   if (!cost) return null;
   if (!stripeConfigured()) return null;
-  if (await isInternalOrg(adapter, orgId, config.internalDomains)) return null;
+  if (await isBillingExempt(adapter, orgId, config.internalDomains)) return null;
 
   const customerId = await getBillingCustomerId(adapter, orgId);
   if (!customerId) {

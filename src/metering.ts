@@ -1,5 +1,5 @@
 import { autoReloadFor, deductCredits, getBillingCustomerId, stripeConfigured } from "./billing.js";
-import { isInternalOrg } from "./auth.js";
+import { isBillingExempt } from "./auth.js";
 import { describeDenial, fundingFor, resolveAllowance, type DenialReason } from "./allowance.js";
 import { getSeatType } from "./seats.js";
 import { cycleWindowFor, planModel, type CycleWindow, type PlanCatalog } from "./plan-model.js";
@@ -82,7 +82,7 @@ export async function meterUsage(
   const { orgId, action, cost, plans, plan, caller } = input
   if (cost <= 0) return { ok: true, funded: null }
   if (!stripeConfigured()) return { ok: true, funded: null }
-  if (await isInternalOrg(adapter, orgId, config.internalDomains)) return { ok: true, funded: null }
+  if (await isBillingExempt(adapter, orgId, config.internalDomains)) return { ok: true, funded: null }
 
   const customerId = await getBillingCustomerId(adapter, orgId)
   if (!customerId) {

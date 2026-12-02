@@ -64,8 +64,13 @@ export interface BillingAdapter {
   validateApiKey(token: string): Promise<{ orgId: string; keyId?: string } | null>;
   /** Optional: resolve an OAuth bearer (JWT) → org id. Omit if no OAuth. */
   resolveOauthOrg?(token: string): Promise<string | null>;
-  /** Verified domains for the org (used for the internal-org unmetered check). */
+  /** Verified domains for the org (used for the billing-exempt check). */
   getOrgDomains(orgId: string): Promise<string[]>;
+  /** Optional: what decides billing exemption — the org's VERIFIED domains and its
+   *  metadata — in ONE read. `isBillingExempt` runs on every metered call, so an
+   *  adapter that can answer both from one fetch (WorkOS: one getOrganization)
+   *  should; without it the check falls back to getOrgDomains + getOrgMetadata. */
+  getOrgExemptionFacts?(orgId: string): Promise<{ verifiedDomains: string[]; metadata: Record<string, string> }>;
   /** Read the Stripe customer id pointer for the org (null if none yet). */
   getBillingCustomerId(orgId: string): Promise<string | null>;
   /** Persist the Stripe customer id pointer for the org. */

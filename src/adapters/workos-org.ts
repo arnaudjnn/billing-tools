@@ -77,6 +77,9 @@ export interface WorkOSOrgAdapterOptions {
 // changes, and caching it would hide the customer created a moment later.
 // `setBillingCustomerId` writes through, and `forget` exists for the rest.
 const CACHE_MAX = 2_000;
+/** How long a billing-exempt answer is reused: the delay before setting or removing
+ *  the `billingExempt` flag takes effect in a running process. */
+export const EXEMPTION_TTL_MS = 60_000;
 
 /** WorkOS's per-org metadata key limit, validated on the MERGED object. */
 const ORG_METADATA_MAX_KEYS = 10;
@@ -136,6 +139,10 @@ export class WorkOSOrgAdapter implements BillingAdapter {
   private enrichOrg?: (domain: string) => Promise<{ name?: string; logoUrl?: string } | null>;
   private widCache = new Map<string, string>();
   private customerCache = new Map<string, string>();
+  // Exemption is NOT settled for the life of an org (an operator flips the flag), so
+  // unlike the two caches above it expires: a change is honoured within a minute,
+  // and a burst of metered calls costs one WorkOS read, not one each.
+  private exemptionCache = new Map<string, { at: number; facts: { verifiedDomains: string[]; metadata: Record<string, string> } }>();
 
   constructor(opts: WorkOSOrgAdapterOptions = {}) {
     this.apiKey = opts.apiKey;
@@ -167,10 +174,12 @@ export class WorkOSOrgAdapter implements BillingAdapter {
     if (orgId === undefined) {
       this.widCache.clear();
       this.customerCache.clear();
+      this.exemptionCache.clear();
       return;
     }
     this.widCache.delete(orgId);
     this.customerCache.delete(orgId);
+    this.exemptionCache.delete(orgId);
   }
 
   async validateApiKey(token: string): Promise<{ orgId: string; keyId?: string } | null> {
@@ -206,6 +215,22 @@ export class WorkOSOrgAdapter implements BillingAdapter {
     return org.domains
       .filter((d) => d.state === OrganizationDomainState.Verified)
       .map((d) => d.domain);
+  }
+
+  /** Verified domains + metadata from ONE getOrganization: the billing-exempt check
+   *  runs on every metered call, and two fetches of the same org were one too many.
+   *  Cached per org for EXEMPTION_TTL_MS. */
+  async getOrgExemptionFacts(orgId: string): Promise<{ verifiedDomains: string[]; metadata: Record<string, string> }> {
+    const hit = this.exemptionCache.get(orgId);
+    if (hit && Date.now() - hit.at < EXEMPTION_TTL_MS) return hit.facts;
+    const org = await this.workos.organizations.getOrganization(await this.wid(orgId));
+    const facts = {
+      verifiedDomains: org.domains.filter((d) => d.state === OrganizationDomainState.Verified).map((d) => d.domain),
+      metadata: (org.metadata as Record<string, string> | null | undefined) ?? {},
+    };
+    if (this.exemptionCache.size >= CACHE_MAX) this.exemptionCache.clear();
+    this.exemptionCache.set(orgId, { at: Date.now(), facts });
+    return facts;
   }
 
   async getBillingCustomerId(orgId: string): Promise<string | null> {

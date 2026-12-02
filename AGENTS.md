@@ -898,7 +898,7 @@ Money localises through `Intl` (`locale` + `currency`), with `formatMoney` as th
 
 **Only an OLD WorkOS key names its environment, so `workosEnvironmentOf` has three answers.** `sk_test_…` and `sk_live_…` say; a newer `sk_<base64 key id>` (decoding to `key_01…`) says nothing, and the pre-existing check read "not `sk_test`, therefore production" — mislabelling those, and then, once the comparison existed, accusing a correctly matched local setup of being mixed. It did that on its first real run. **`unknown` compares against nothing and reports nothing**, because a guard whose errors are sometimes fiction is one people learn to scroll past, which costs more than the check was worth.
 
-`BillingConfig`: `{ freeCredits=100, currency, baseUrl, internalDomains: string[] }`. With `STRIPE_SECRET_KEY` unset, billing tools report "not configured"; metering (`enforceCredits`) is skipped when `cost === 0`, Stripe is unset, or the org is internal.
+`BillingConfig`: `{ freeCredits=100, currency, baseUrl, internalDomains: string[] }`. With `STRIPE_SECRET_KEY` unset, billing tools report "not configured"; metering (`enforceCredits`) is skipped when `cost === 0`, Stripe is unset, or the org is billing-exempt (`isBillingExempt`: org metadata `billingExempt: "true"`, set only by an operator, or a verified domain in `internalDomains`; cached 60 s per org in the WorkOS adapter). The library never writes `billingExempt` (`tests/billing-exempt.test.mjs`).
 
 ## Tests — `pnpm test` offline, `pnpm e2e:live` against a real environment
 
