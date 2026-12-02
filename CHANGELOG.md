@@ -1,3 +1,10 @@
+# [25.9.0](https://github.com/arnaudjnn/billing-tools/compare/v25.8.10...v25.9.0) (2026-12-02)
+
+
+### Features
+
+* **auth:** billingExempt org flag — exempt one org from billing without owning its domain ([199ae7b](https://github.com/arnaudjnn/billing-tools/commit/199ae7b68c68b7d0cb5ffaf437b8f0976198f72e))
+
 ## [25.8.10](https://github.com/arnaudjnn/billing-tools/compare/v25.8.9...v25.8.10) (2026-10-03)
 
 
