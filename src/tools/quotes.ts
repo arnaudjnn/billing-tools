@@ -63,6 +63,12 @@ function saleResult(sale: Awaited<ReturnType<typeof sellCredits>>, credits: numb
   return { status: "refused" as const, reason: sale.reason, message: sale.message };
 }
 
+/** Why a negotiated price was refused for being under the deployment's floor. */
+function floorMessage(config: ResolvedConfig): string {
+  const floor = config.quotes?.minUnitPriceMinor ?? 0;
+  return `Below this deployment's floor of ${floor} minor units per credit (config.quotes.minUnitPriceMinor).`;
+}
+
 export interface QuoteToolOptions {
   config: ResolvedConfig;
   notify?: Notify;
@@ -166,6 +172,7 @@ figure they are charged cannot drift. Charges nothing: they accept with accept_p
         requestId: a.request_id,
         credits: a.credits,
         unitPriceMinor: a.price_per_credit,
+        minUnitPriceMinor: opts.config.quotes?.minUnitPriceMinor ?? 0,
         notify: opts.notify,
         ...(a.valid_until ? { validUntil: a.valid_until } : {}),
         ...(a.note ? { note: a.note } : {}),
@@ -176,7 +183,9 @@ figure they are charged cannot drift. Charges nothing: they accept with accept_p
             ? "No open request with that id in that workspace."
             : res.reason === "invalid_amount"
               ? "Both `credits` and `price_per_credit` must be positive."
-              : "That workspace's request queue is full.",
+              : res.reason === "below_floor"
+                ? floorMessage(opts.config)
+                : "That workspace's request queue is full.",
         );
       }
       return json({
@@ -215,6 +224,13 @@ where making the customer file a request so we can answer it is theatre.`,
       const operator = enforceOperator("selling credits");
       if ("isError" in operator) return operator;
 
+      // The same floor `quote_plan_change` holds: a sale with no request behind it is not a
+      // way around the deployment's lowest price per credit.
+      const amountMinor = Math.round(a.amount * 100);
+      if (amountMinor / a.credits < (opts.config.quotes?.minUnitPriceMinor ?? 0)) {
+        return err(floorMessage(opts.config));
+      }
+
       const customerId = await getBillingCustomerId(adapter, a.workspace_id);
       if (!customerId) return err("That workspace has no billing account.");
 
@@ -223,7 +239,7 @@ where making the customer file a request so we can answer it is theatre.`,
       // mandatory mention as one raised by `buy_credits`.
       const sale = await sellCredits(customerId, a.workspace_id, opts.config, {
         credits: a.credits,
-        amountMinor: Math.round(a.amount * 100),
+        amountMinor,
         ...(a.method ? { method: a.method } : {}),
         ...(a.description ? { description: a.description } : {}),
         ...(a.days_until_due ? { daysUntilDue: a.days_until_due } : {}),

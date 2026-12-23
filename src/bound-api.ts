@@ -711,7 +711,11 @@ export function createBoundApi(deps: BoundApiDeps) {
       list: (orgId: string) => listPlanRequests(adapter, orgId),
       /** Price an open request. The operator's half; `enforceOperator` gates the TOOL. */
       send: (orgId: string, input: Parameters<typeof quotePlanRequest>[2]) =>
-        quotePlanRequest(adapter, orgId, { notify: deps.notify, ...input }),
+        quotePlanRequest(adapter, orgId, {
+          notify: deps.notify,
+          minUnitPriceMinor: config.quotes?.minUnitPriceMinor ?? 0,
+          ...input,
+        }),
       /** Record that an admin took it, once the charge has been arranged. */
       accepted: (orgId: string, input: Parameters<typeof markPlanQuoteAccepted>[2]) =>
         markPlanQuoteAccepted(adapter, orgId, input),

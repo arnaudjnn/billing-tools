@@ -330,6 +330,9 @@ export async function quotePlanRequest(
     credits: number;
     /** Minor units per credit. Fractions are allowed: 0.7 is 0.7¢. */
     unitPriceMinor: number;
+    /** The deployment's floor per credit (`config.quotes.minUnitPriceMinor`); a lower
+     *  price is refused `below_floor`. Default 0. */
+    minUnitPriceMinor?: number;
     validUntil?: string;
     note?: string;
     now?: number;
@@ -337,7 +340,7 @@ export async function quotePlanRequest(
   },
 ): Promise<
   | { ok: true; request: PlanRequest }
-  | { ok: false; reason: "not_found" | "invalid_amount" | "queue_full" }
+  | { ok: false; reason: "not_found" | "invalid_amount" | "queue_full" | "below_floor" }
 > {
   if (
     !Number.isFinite(input.credits) ||
@@ -347,6 +350,7 @@ export async function quotePlanRequest(
   ) {
     return { ok: false, reason: "invalid_amount" };
   }
+  if (input.unitPriceMinor < (input.minUnitPriceMinor ?? 0)) return { ok: false, reason: "below_floor" };
   const list = await read(adapter, orgId);
   const found = list.find(
     (r) => r.id === input.requestId && (r.status === "pending" || r.status === "quoted"),

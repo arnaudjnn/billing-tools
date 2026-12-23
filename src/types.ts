@@ -312,6 +312,15 @@ export interface BillingConfig {
     defaultCredits?: number | null;
     required?: boolean;
   };
+  /**
+   * Negotiated prices. `minUnitPriceMinor` is the lowest price PER CREDIT, in minor units
+   * (0.5 = half a cent), that `quote_plan_change` and `sell_credits` will accept — the
+   * floor a deployment's pricing policy sets for volume deals, enforced where the price is
+   * typed rather than remembered by whoever types it. Default 0: no floor.
+   */
+  quotes?: {
+    minUnitPriceMinor?: number;
+  };
   /** What the payment forms offer. See `defaultPaymentMethodConfig`. */
   paymentMethods?: {
     /**
@@ -463,11 +472,12 @@ export type TaxConfig = TaxConfigCommon &
   );
 
 export type ResolvedConfig = Required<
-  Omit<BillingConfig, "tax" | "paymentMethods" | "roles" | "spendLimit" | "messages">
+  Omit<BillingConfig, "tax" | "paymentMethods" | "roles" | "spendLimit" | "messages" | "quotes">
 > &
   Pick<BillingConfig, "tax" | "paymentMethods" | "messages"> & {
     roles: Required<NonNullable<BillingConfig["roles"]>>;
     spendLimit: Required<NonNullable<BillingConfig["spendLimit"]>>;
+    quotes: Required<NonNullable<BillingConfig["quotes"]>>;
   };
 
 
@@ -518,6 +528,7 @@ export function resolveConfig(c: BillingConfig): ResolvedConfig {
       defaultCredits: c.spendLimit?.defaultCredits ?? null,
       required: c.spendLimit?.required ?? false,
     },
+    quotes: { minUnitPriceMinor: c.quotes?.minUnitPriceMinor ?? 0 },
   };
 }
 

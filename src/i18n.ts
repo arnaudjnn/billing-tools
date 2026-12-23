@@ -186,6 +186,7 @@ export interface Messages {
   reasonAlreadyOnIt: string;
   reasonNoUpgrade: string;
   reasonQueueFull: string;
+  reasonBelowFloor: string;
   reasonAtMax: string;
   reasonNotPurchased: string;
   reasonNoCard: string;
@@ -259,6 +260,7 @@ export const DEFAULT_MESSAGES: Messages = {
   reasonAlreadyOnIt: "Already on that seat or better",
   reasonNoUpgrade: "There is nothing higher to move to",
   reasonQueueFull: "The request queue is full — resolve a pending request first",
+  reasonBelowFloor: "That price per credit is below this deployment's floor",
   reasonAtMax: "Every seat of that type is taken",
   reasonNotPurchased: "No purchased seat of that type is free — change the plan to add one",
   reasonNoCard: "No card on file. Have the invoice emailed instead, or add a card first",
@@ -324,6 +326,7 @@ const REASON_KEYS: Record<string, keyof Messages> = {
   already_on_it: "reasonAlreadyOnIt",
   no_upgrade: "reasonNoUpgrade",
   queue_full: "reasonQueueFull",
+  below_floor: "reasonBelowFloor",
   unknown_plan: "unknownPlan",
   at_max: "reasonAtMax",
   not_purchased: "reasonNotPurchased",
