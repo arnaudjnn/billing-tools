@@ -1,3 +1,10 @@
+# [25.11.0](https://github.com/arnaudjnn/billing-tools/compare/v25.10.0...v25.11.0) (2026-12-23)
+
+
+### Features
+
+* **quotes:** config.quotes.minUnitPriceMinor — a floor on negotiated price per credit ([90759dc](https://github.com/arnaudjnn/billing-tools/commit/90759dc3ec301454c405d2402151b2683b704eb5))
+
 # [25.10.0](https://github.com/arnaudjnn/billing-tools/compare/v25.9.0...v25.10.0) (2026-12-23)
 
 
