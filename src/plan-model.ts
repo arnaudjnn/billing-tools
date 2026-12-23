@@ -410,6 +410,11 @@ export interface Replenish {
    * 200 000) and again in every consumer's buy form, which is two places for one rule and
    * exactly the kind that drifts silently: a UI that lets someone type 3 gets a 400 from a
    * tool whose own description promised 5.
+   *
+   * `packs` are the amounts a buy form offers as one-tap choices, in currency units — read
+   * through `purchasePacks`, which keeps only those inside `min`..`max`. They are choices,
+   * not a price list: every pack buys at the same `CREDITS_PER_UNIT`, and any amount
+   * inside the bounds can still be typed.
    */
   purchase?: { packs?: readonly Money[]; min?: Money; max?: Money };
   /**
@@ -457,6 +462,22 @@ export function purchaseBounds(model: PlanModel | null): { min: number; max: num
     min: model?.replenish.purchase?.min ?? DEFAULT_PURCHASE_MIN,
     max: model?.replenish.purchase?.max ?? DEFAULT_PURCHASE_MAX,
   };
+}
+
+/**
+ * The credit packs a buy form offers for this plan, in currency units: the plan's declared
+ * `replenish.purchase.packs`, or `DEFAULT_PURCHASE_PACKS`. Sorted ascending, de-duplicated,
+ * and only those `purchaseBounds` permits — a tile the tool would refuse is worse than no
+ * tile. The packs were declared in the plan type and read by nothing, so every consumer's
+ * buy form hard-coded its own (one shipped `[10, 20, 100]` beside a config that said
+ * nothing), which is the drift `purchaseBounds` already removed for min/max.
+ */
+export function purchasePacks(model: PlanModel | null): readonly Money[] {
+  const { min, max } = purchaseBounds(model);
+  const declared = model?.replenish.purchase?.packs ?? DEFAULT_PURCHASE_PACKS;
+  return [...new Set(declared)]
+    .filter((p) => Number.isFinite(p) && p >= min && p <= max)
+    .sort((a, b) => a - b);
 }
 
 /** What one grant/ask may be worth, for this plan, plus what a UI should offer. */
@@ -529,6 +550,8 @@ export function autoReloadDefaults(
  *  where the processing fee stops eating the purchase. */
 export const DEFAULT_PURCHASE_MIN = 5;
 export const DEFAULT_PURCHASE_MAX = 200_000;
+/** The packs offered when a plan declares none, in currency units. */
+export const DEFAULT_PURCHASE_PACKS: readonly Money[] = [10, 50, 200];
 /** What one ask is worth when the plan does not say: a quarter of the member's pack. */
 export const DEFAULT_REQUEST_PERCENT = 25;
 /** And the most any single grant may be, so a mistyped 2500 cannot hand out 25× a seat. */

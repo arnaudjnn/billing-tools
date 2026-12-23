@@ -18,6 +18,7 @@ import {
   percentForCredits,
   planModel,
   purchaseBounds,
+  purchasePacks,
   requestBounds,
 } from "../dist/entries/plans.js";
 import { runWithResolvedOrg } from "../dist/auth.js";
@@ -68,6 +69,21 @@ test("a plan that states its own is believed", () => {
 test("no plan at all still answers, because a buy form has to render something", () => {
   assert.deepEqual(purchaseBounds(null), { min: 5, max: 200_000 });
   assert.equal(requestBounds(null).percent, 25);
+});
+
+// ── packs: the one-tap amounts a buy form offers ─────────────────────────────
+
+test("purchasePacks: the library default when a plan declares none, and with no plan", () => {
+  assert.deepEqual(purchasePacks(planModel(PLANS, "pro")), [10, 50, 200]);
+  assert.deepEqual(purchasePacks(null), [10, 50, 200]);
+});
+
+test("purchasePacks: a plan's own packs, sorted, de-duplicated, inside its bounds only", () => {
+  const plans = {
+    p: { ...PLANS.team, replenish: { purchase: { min: 20, max: 500, packs: [500, 10, 100, 100, 1000, 20] } } },
+  };
+  // 10 is under the plan's minimum and 1000 over its maximum: buy_credits would refuse both.
+  assert.deepEqual(purchasePacks(planModel(plans, "p")), [20, 100, 500]);
 });
 
 // ── auto-reload: the plan's offer, with NO invented numbers ──────────────────
