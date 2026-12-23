@@ -1,3 +1,10 @@
+# [25.10.0](https://github.com/arnaudjnn/billing-tools/compare/v25.9.0...v25.10.0) (2026-12-23)
+
+
+### Features
+
+* **plans:** purchasePacks — publish a plan's credit pack sizes ([52028b4](https://github.com/arnaudjnn/billing-tools/commit/52028b4fb7a9af2c53bbb044e59c5d4d9a9e5ff1))
+
 # [25.9.0](https://github.com/arnaudjnn/billing-tools/compare/v25.8.10...v25.9.0) (2026-12-02)
 
 
