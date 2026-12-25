@@ -1,3 +1,10 @@
+# [25.12.0](https://github.com/arnaudjnn/billing-tools/compare/v25.11.0...v25.12.0) (2026-12-25)
+
+
+### Features
+
+* **billing:** a retried buy_credits no longer charges the card twice ([2a04768](https://github.com/arnaudjnn/billing-tools/commit/2a047686ac6e912fa9fc8c19355af8b498190da6))
+
 # [25.11.0](https://github.com/arnaudjnn/billing-tools/compare/v25.10.0...v25.11.0) (2026-12-23)
 
 
