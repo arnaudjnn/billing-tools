@@ -47,6 +47,8 @@ function fakeStripe({
     paymentMethods: { list: async () => ({ data: cards }) },
     invoiceItems: { create: async (p) => (calls.items.push(p), { id: "ii_1" }) },
     invoices: {
+      list: () => stripeList([]),
+      retrieve: async (id) => ({ id, status: "open" }),
       create: async (p) => (calls.invoices.push(p), { id: "in_1", ...p }),
       pay: async (id, o) => {
         calls.paid.push({ id, ...o });

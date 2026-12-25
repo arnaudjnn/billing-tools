@@ -200,7 +200,11 @@ HOW it is paid for is \`method\`, and one of them needs no browser at all:
   invoice     Stripe EMAILS a payable invoice. The path for a customer with no card, which
               is what saved_card cannot bootstrap. Credits land when it is paid.
   checkout    a hosted Checkout URL for a human to open (the default).
-  embedded    a client secret, only useful to a browser running Stripe.js.`,
+  embedded    a client secret, only useful to a browser running Stripe.js.
+
+RETRYING: pass \`idempotency_key\` with saved_card or invoice, and send the SAME key if you
+call again after a timeout: it returns the first purchase instead of making another. Without
+one, an identical purchase within 10 minutes is refused as \`duplicate_purchase\`.`,
       {
         amount: z
           .number()
@@ -218,8 +222,14 @@ HOW it is paid for is \`method\`, and one of them needs no browser at all:
           .max(90)
           .optional()
           .describe("For `invoice`: how long it stays payable. Default 7"),
+        idempotency_key: z
+          .string()
+          .min(1)
+          .max(128)
+          .optional()
+          .describe("Your own name for this purchase (a UUID will do). The same key never buys twice, for 24 hours"),
       },
-      async ({ amount, method, days_until_due }) => {
+      async ({ amount, method, days_until_due, idempotency_key }) => {
         // Spending the workspace's money is an owner action, like every other write that
         // costs something (`change_plan`, `assign_seat_type`, `grant_top_up`). This was the
         // one that was not: any member holding an org key could charge the card the owner
@@ -235,6 +245,7 @@ HOW it is paid for is \`method\`, and one of them needs no browser at all:
         const out = await purchaseCredits(cid, auth.orgId, amount, config, {
           method,
           daysUntilDue: days_until_due,
+          idempotencyKey: idempotency_key,
           tax: await topUpTax(auth.orgId, cid),
           successUrl: topUp.successUrl,
           cancelUrl: topUp.cancelUrl,
@@ -250,7 +261,10 @@ HOW it is paid for is \`method\`, and one of them needs no browser at all:
                 amount,
                 credits: out.credits,
                 invoice_id: out.invoiceId,
-                message: `Charged the card on file. ${out.credits} credits added.`,
+                ...(out.replayed ? { replayed: true } : {}),
+                message: out.replayed
+                  ? `This purchase was already made with this idempotency_key. ${out.credits} credits were added then; nothing was charged now.`
+                  : `Charged the card on file. ${out.credits} credits added.`,
               }
             : out.status === "invoiced"
               ? {
@@ -261,7 +275,10 @@ HOW it is paid for is \`method\`, and one of them needs no browser at all:
                   invoice_url: out.hostedInvoiceUrl,
                   due_at: out.dueAt ? new Date(out.dueAt).toISOString() : null,
                   emailed: out.emailed,
-                  message: out.emailed
+                  ...(out.replayed ? { replayed: true } : {}),
+                  message: out.paid
+                    ? `This invoice was already raised and has been paid. Nothing new was billed.`
+                    : out.emailed
                     ? `Stripe emailed the invoice. ${out.credits} credits are added when it is paid.`
                     : `The invoice is payable at invoice_url — Stripe could not email it from this account. ${out.credits} credits are added when it is paid.`,
                 }

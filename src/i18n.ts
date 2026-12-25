@@ -192,6 +192,9 @@ export interface Messages {
   reasonNoCard: string;
   reasonNoEmail: string;
   reasonChargeFailed: string;
+  reasonDuplicatePurchase: string;
+  reasonPurchaseInProgress: string;
+  reasonIdempotencyConflict: string;
   reasonMultipleSubscriptions: string;
   reasonInvalidBasket: string;
   reasonNeedsReturnUrl: string;
@@ -266,6 +269,9 @@ export const DEFAULT_MESSAGES: Messages = {
   reasonNoCard: "No card on file. Have the invoice emailed instead, or add a card first",
   reasonNoEmail: "No billing email on file. Set the billing profile first",
   reasonChargeFailed: "The charge did not go through",
+  reasonDuplicatePurchase: "The same purchase was already paid moments ago. Nothing was charged again",
+  reasonPurchaseInProgress: "The same purchase is being made right now. Check the balance in two minutes",
+  reasonIdempotencyConflict: "That purchase key was already used for a different purchase",
   reasonMultipleSubscriptions: "More than one live subscription — resolve that first",
   reasonInvalidBasket: "That seat selection cannot be bought",
   reasonNeedsReturnUrl: "A return URL is needed to open checkout",
@@ -333,6 +339,9 @@ const REASON_KEYS: Record<string, keyof Messages> = {
   no_card: "reasonNoCard",
   no_email: "reasonNoEmail",
   charge_failed: "reasonChargeFailed",
+  duplicate_purchase: "reasonDuplicatePurchase",
+  purchase_in_progress: "reasonPurchaseInProgress",
+  idempotency_conflict: "reasonIdempotencyConflict",
   multiple_subscriptions: "reasonMultipleSubscriptions",
   invalid_basket: "reasonInvalidBasket",
   needs_return_url: "reasonNeedsReturnUrl",

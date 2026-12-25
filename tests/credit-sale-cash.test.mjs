@@ -100,6 +100,10 @@ function stripeAccount({ wallet = 0, autoReload = null, email = "billing@acme.te
       },
     },
     invoices: {
+      list() {
+        const all = [...issued.values()];
+        return { data: all, async *[Symbol.asyncIterator]() { yield* all; } };
+      },
       async create(params, opts) {
         return idempotent(opts?.idempotencyKey, params, () => {
           const lines = pendingItems.splice(0);

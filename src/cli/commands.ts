@@ -126,11 +126,13 @@ export function registerBillingCommands(program: CommandLike, opts: CliOptions) 
     // The whole point of the flag: a terminal has no browser. `saved_card` completes the
     // purchase right here, `invoice` has Stripe email a payable one.
     .option("--method <method>", "checkout | saved_card | invoice")
-    .action(async (amount: string, o: { quote?: boolean; method?: string }) =>
+    .option("--idempotency-key <key>", "Your name for this purchase: the same key never buys twice")
+    .action(async (amount: string, o: { quote?: boolean; method?: string; idempotencyKey?: string }) =>
       print(
         await callTool(requireConfig(), o.quote ? "preview_credit_purchase" : "buy_credits", {
           amount: parseInt(amount, 10),
           ...(o.method && !o.quote ? { method: o.method } : {}),
+          ...(o.idempotencyKey && !o.quote ? { idempotency_key: o.idempotencyKey } : {}),
         }),
       ),
     );

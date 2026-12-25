@@ -662,10 +662,22 @@ export type PurchaseMethod = "checkout" | "embedded" | "saved_card" | "invoice";
 
 export type PurchaseResult =
   | { status: "checkout"; method: PurchaseMethod; credits: number; url: string | null; clientSecret: string | null; sessionId: string }
-  | { status: "charged"; method: "saved_card"; credits: number; invoiceId: string }
+  | {
+      status: "charged";
+      method: "saved_card";
+      credits: number;
+      invoiceId: string;
+      /** This call bought nothing new: it is the purchase an earlier call with the same
+       *  `idempotencyKey` made. */
+      replayed?: true;
+    }
   | {
       status: "invoiced";
       method: "invoice";
+      /** The bill an earlier identical call raised, not a second one. */
+      replayed?: true;
+      /** Only on a replay: the earlier bill has been paid since. */
+      paid?: true;
       credits: number;
       invoiceId: string;
       hostedInvoiceUrl: string | null;
@@ -674,7 +686,219 @@ export type PurchaseResult =
        *  payable at `hostedInvoiceUrl` — the account just cannot email it yet. */
       emailed: boolean;
     }
-  | { status: "refused"; reason: "no_card" | "no_email" | "charge_failed"; message: string };
+  | {
+      status: "refused";
+      reason:
+        | "no_card"
+        | "no_email"
+        | "charge_failed"
+        /** The same purchase went through moments ago and no key says this is another one. */
+        | "duplicate_purchase"
+        /** The same purchase is being made by another call right now. */
+        | "purchase_in_progress"
+        /** The key already belongs to a different purchase. */
+        | "idempotency_conflict";
+      message: string;
+      /** The earlier purchase, when that is why this one is refused. */
+      invoiceId?: string;
+    };
+
+/**
+ * Without a key, an identical purchase this soon after another is read as a RETRY.
+ *
+ * A caller whose request timed out cannot tell whether the card was charged, and an agent's
+ * reflex is to call again. Ten minutes covers that; a deliberate second purchase inside it
+ * says so with a key.
+ */
+export const DUPLICATE_PURCHASE_WINDOW_MS = 10 * 60_000;
+/** How far back a keyed purchase is looked up. Stripe forgets a key after 24 hours. */
+const KEYED_PURCHASE_WINDOW_MS = 24 * 60 * 60_000;
+/** A draft younger than this is another call's purchase, mid-flight. */
+const PURCHASE_IN_FLIGHT_MS = 2 * 60_000;
+
+const invoiceUrlOf = (i: Stripe.Invoice) => i.hosted_invoice_url ?? null;
+const dueAtOf = (i: Stripe.Invoice) => (i.due_date ? i.due_date * 1000 : null);
+
+/** The purchase this call repeats, if there is one. Read from Stripe, so every instance of
+ *  a deployment sees it; void and uncollectible invoices are purchases nobody made. */
+async function priorPurchase(
+  customer: string,
+  want: { credits: number; method: PurchaseMethod; key?: string },
+): Promise<Stripe.Invoice | null> {
+  const since = Date.now() - (want.key ? KEYED_PURCHASE_WINDOW_MS : DUPLICATE_PURCHASE_WINDOW_MS);
+  for await (const i of getStripe().invoices.list({
+    customer,
+    created: { gte: Math.floor(since / 1000) },
+    limit: 100,
+  })) {
+    if (i.status === "void" || i.status === "uncollectible" || !i.metadata?.purchase_method) continue;
+    const same = want.key
+      ? i.metadata.purchase_key === want.key
+      : i.metadata.purchase_method === want.method && i.metadata.credits === String(want.credits);
+    if (same) return i;
+  }
+  return null;
+}
+
+/** Whether Stripe answered from an idempotency key rather than doing the work. */
+function wasReplayed(res: unknown): boolean {
+  const headers = (res as { lastResponse?: { headers?: Record<string, string> } })?.lastResponse?.headers;
+  return headers?.["idempotent-replayed"] === "true";
+}
+
+/** Send an open bill. The send can fail on its own, and the bill is payable either way. */
+async function sendBill(
+  invoice: Stripe.Invoice,
+  credits: number,
+  extra: { replayed?: true } = {},
+): Promise<PurchaseResult> {
+  // An account not yet activated for invoice emails answers "This invoice cannot be sent
+  // right now", which is Stripe's, not the customer's fault. Losing the hosted URL to that
+  // error would be the worst outcome: a real bill exists, and the caller was told only that
+  // something went wrong. Measured against a live test account, which is how it was found.
+  let emailed = true;
+  let sent = invoice;
+  try {
+    sent = await getStripe().invoices.sendInvoice(invoice.id!);
+  } catch {
+    emailed = false;
+  }
+  return {
+    status: "invoiced",
+    method: "invoice",
+    credits,
+    invoiceId: sent.id!,
+    hostedInvoiceUrl: invoiceUrlOf(sent) ?? invoiceUrlOf(invoice),
+    dueAt: dueAtOf(sent),
+    emailed,
+    ...extra,
+  };
+}
+
+/** Charge a finalized credit invoice to the card and grant what it sold. */
+async function chargeBill(
+  customer: string,
+  invoice: Pick<Stripe.Invoice, "id" | "metadata">,
+  credits: number,
+  currency: string,
+  /** The card to use when it may not be the one the invoice was raised with. */
+  card?: string,
+): Promise<PurchaseResult> {
+  const stripe = getStripe();
+  try {
+    const settled = await stripe.invoices.pay(invoice.id!, {
+      off_session: true,
+      ...(card ? { payment_method: card } : {}),
+    });
+    if (settled.status !== "paid") {
+      return { status: "refused", reason: "charge_failed", message: `Invoice is ${settled.status}, not paid.` };
+    }
+  } catch (e) {
+    // Two calls paying ONE invoice: Stripe charges once and refuses the other. That is a
+    // purchase that succeeded, so it is answered as one.
+    const now = await stripe.invoices.retrieve(invoice.id!).catch(() => null);
+    if (now?.status !== "paid") {
+      // A decline is an ANSWER, not a crash: the caller can switch to `invoice` or send the
+      // customer to the portal to fix the card.
+      return {
+        status: "refused",
+        reason: "charge_failed",
+        message: e instanceof Error ? e.message : "The card was declined.",
+      };
+    }
+  }
+  // Credited here rather than left to `invoice.paid`, because an off-session charge is
+  // synchronous: the caller gets `charged` and the balance is already true. The webhook
+  // grants on the same key, so a delivered event cannot double it.
+  //
+  // `grantInvoiceCredits`, the same request the event will send, so it is a no-op there.
+  // Nothing was eaten: `finalizeOutsideWallet` kept the wallet off the invoice.
+  await grantInvoiceCredits({ id: invoice.id!, customer, metadata: invoice.metadata }, currency);
+  return { status: "charged", method: "saved_card", credits, invoiceId: invoice.id! };
+}
+
+/**
+ * Answer a call that repeats an earlier purchase, from that purchase's own invoice.
+ *
+ * Never raises a second invoice. An unpaid one is FINISHED — after a decline, the retry pays
+ * the bill that is already open, with whatever card is on file now. A paid one is the
+ * answer when the key says "this is that call again", and a refusal when nothing does:
+ * reporting `charged` there would tell a caller who meant to buy twice that they had.
+ */
+async function resumePurchase(
+  customer: string,
+  prior: Stripe.Invoice,
+  want: { credits: number; method: PurchaseMethod; key?: string },
+  currency: string,
+): Promise<PurchaseResult> {
+  const { credits, method, key } = want;
+  const id = prior.id!;
+  if (key && (prior.metadata?.credits !== String(credits) || prior.metadata?.purchase_method !== method)) {
+    return {
+      status: "refused",
+      reason: "idempotency_conflict",
+      invoiceId: id,
+      message:
+        `This idempotency_key already belongs to a purchase of ${prior.metadata?.credits} credits by ` +
+        `${prior.metadata?.purchase_method} (invoice ${id}). Nothing was charged. Use a new key for a different purchase.`,
+    };
+  }
+  if (prior.status === "void" || prior.status === "uncollectible") {
+    return {
+      status: "refused",
+      reason: "charge_failed",
+      invoiceId: id,
+      message: `Invoice ${id} for this purchase was cancelled. Nothing was charged. Pass a new idempotency_key to buy again.`,
+    };
+  }
+  if (prior.status === "paid") {
+    if (!key) {
+      return {
+        status: "refused",
+        reason: "duplicate_purchase",
+        invoiceId: id,
+        message:
+          `The same purchase of ${credits} credits was already paid moments ago (invoice ${id}). Nothing was charged this time. ` +
+          "To buy the same amount again, pass a new idempotency_key.",
+      };
+    }
+    if (method === "invoice") {
+      return {
+        status: "invoiced", method, credits, invoiceId: id, hostedInvoiceUrl: invoiceUrlOf(prior),
+        dueAt: dueAtOf(prior), emailed: false, replayed: true, paid: true,
+      };
+    }
+    // The first call may have died between the charge and the grant. Same key, so a no-op
+    // when it did not.
+    await grantInvoiceCredits({ id, customer, metadata: prior.metadata }, currency);
+    return { status: "charged", method: "saved_card", credits, invoiceId: id, replayed: true };
+  }
+  if (prior.status === "draft") {
+    if (Date.now() - prior.created * 1000 < PURCHASE_IN_FLIGHT_MS) {
+      return {
+        status: "refused",
+        reason: "purchase_in_progress",
+        invoiceId: id,
+        message:
+          `The same purchase is being made right now (invoice ${id}). Nothing was charged by this call. ` +
+          "Wait two minutes, then check get_credit_balance before trying again.",
+      };
+    }
+    await finalizeOutsideWallet(customer, id, currency);
+  }
+  if (method === "invoice") return sendBill(prior, credits, { replayed: true });
+  const card = (await getStripe().paymentMethods.list({ customer, type: "card", limit: 1 })).data[0];
+  if (!card) return NO_CARD;
+  return chargeBill(customer, prior, credits, currency, card.id);
+}
+
+const NO_CARD: PurchaseResult = {
+  status: "refused",
+  reason: "no_card",
+  message:
+    "No card on file to charge. Use method \"invoice\" to have Stripe email a payable invoice, " +
+    "or get_billing_portal with flow \"payment_method_update\" to add one.",
+};
 
 /**
  * Sell credits at a price that is not the list price.
@@ -1255,6 +1479,12 @@ export async function purchaseCredits(
     daysUntilDue?: number;
     /** Resolved tax for the charge — the same rates the quote used. */
     tax?: ChargeTax;
+    /**
+     * The caller's name for THIS purchase: the same key never buys twice. For `saved_card`
+     * and `invoice`; a checkout charges nobody until a person pays it. Without one, an
+     * identical purchase inside `DUPLICATE_PURCHASE_WINDOW_MS` is refused as a retry.
+     */
+    idempotencyKey?: string;
   } = {},
 ): Promise<PurchaseResult> {
   const method = opts.method ?? "checkout";
@@ -1275,24 +1505,38 @@ export async function purchaseCredits(
     return { status: "checkout", method, credits, ...session };
   }
 
-  const tax = opts.tax ?? (await taxFor(stripeCustomerId, config.tax));
-  const taxRates = tax.taxRates?.length ? tax.taxRates : null;
-  // Same key for the item and the invoice, so a retried call reuses the invoice Stripe
-  // already made rather than billing a second time. Not the amount alone — two callers
-  // buying the same amount an hour apart are two purchases.
-  const key = `purchase:${stripeCustomerId}:${credits}:${method}:${Date.now()}`;
+  const want = { credits, method, key: opts.idempotencyKey };
+  const prior = await priorPurchase(stripeCustomerId, want);
+  if (prior) return resumePurchase(stripeCustomerId, prior, want, currency);
 
+  let card: string | undefined;
   if (method === "saved_card") {
-    const pms = await stripe.paymentMethods.list({ customer: stripeCustomerId, type: "card", limit: 1 });
-    if (pms.data.length === 0) {
+    card = (await stripe.paymentMethods.list({ customer: stripeCustomerId, type: "card", limit: 1 })).data[0]?.id;
+    if (!card) return NO_CARD;
+  } else {
+    const customer = await stripe.customers.retrieve(stripeCustomerId);
+    if (("deleted" in customer && customer.deleted) || !customer.email) {
       return {
         status: "refused",
-        reason: "no_card",
-        message:
-          "No card on file to charge. Use method \"invoice\" to have Stripe email a payable invoice, " +
-          "or get_billing_portal with flow \"payment_method_update\" to add one.",
+        reason: "no_email",
+        message: "Stripe cannot email an invoice to a customer with no email address. Set one with set_billing_profile.",
       };
     }
+  }
+
+  const tax = opts.tax ?? (await taxFor(stripeCustomerId, config.tax));
+  const taxRates = tax.taxRates?.length ? tax.taxRates : null;
+  // What `priorPurchase` cannot see is a call running at the same moment, before either has
+  // an invoice. Both send this key, so Stripe makes one invoice and hands it to both.
+  // It ended in `Date.now()`, which made every retry a new key and charged the card again.
+  const key =
+    `purchase:${stripeCustomerId}:` +
+    (opts.idempotencyKey
+      ? `key:${opts.idempotencyKey}`
+      : `${credits}:${method}:${Math.floor(Date.now() / DUPLICATE_PURCHASE_WINDOW_MS)}`);
+
+  let invoice: Stripe.Invoice;
+  try {
     await stripe.invoiceItems.create(
       {
         customer: stripeCustomerId,
@@ -1303,12 +1547,13 @@ export async function purchaseCredits(
       },
       { idempotencyKey: `${key}:item` },
     );
-    const invoice = await stripe.invoices.create(
+    invoice = await stripe.invoices.create(
       {
         customer: stripeCustomerId,
         currency,
-        collection_method: "charge_automatically",
-        default_payment_method: pms.data[0].id,
+        ...(card
+          ? { collection_method: "charge_automatically" as const, default_payment_method: card }
+          : { collection_method: "send_invoice" as const, days_until_due: opts.daysUntilDue ?? 7 }),
         auto_advance: false,
         // As in `tryAutoReload`: without this, a customer WITH a subscription has the
         // pending item swept onto their next renewal invoice instead — the purchase comes
@@ -1316,101 +1561,52 @@ export async function purchaseCredits(
         pending_invoice_items_behavior: "include",
         description: `Purchase: ${credits} credits`,
         ...(!taxRates && tax.automaticTax ? { automatic_tax: { enabled: true } } : {}),
-        metadata: { org_id: orgId, credits: String(credits) },
+        // `credits` is what the webhook reads to grant them when this is paid — a manual
+        // invoice has `billing_reason: "manual"`, which every other crediting branch ignores.
+        // The other two are how `priorPurchase` recognises a repeat.
+        metadata: {
+          org_id: orgId,
+          credits: String(credits),
+          purchase_method: method,
+          ...(opts.idempotencyKey ? { purchase_key: opts.idempotencyKey } : {}),
+        },
       },
       { idempotencyKey: `${key}:invoice` },
     );
-    if (!invoice.id) return { status: "refused", reason: "charge_failed", message: "Stripe returned no invoice." };
-    let settled: Stripe.Invoice;
+  } catch (e) {
+    if (!(e instanceof Stripe.errors.StripeIdempotencyError)) throw e;
+    return {
+      status: "refused",
+      reason: "idempotency_conflict",
+      message: "An earlier attempt at this purchase used different details. Nothing was charged. Pass a new idempotency_key.",
+    };
+  }
+  if (!invoice.id) return { status: "refused", reason: "charge_failed", message: "Stripe returned no invoice." };
+  // A replay carries the invoice as it was when created, so read what it is now.
+  if (wasReplayed(invoice)) {
+    return resumePurchase(stripeCustomerId, await stripe.invoices.retrieve(invoice.id), want, currency);
+  }
+
+  if (method === "saved_card") {
     try {
       await finalizeOutsideWallet(stripeCustomerId, invoice.id, currency);
-      settled = await stripe.invoices.pay(invoice.id, { off_session: true });
-      if (settled.status !== "paid") {
-        return { status: "refused", reason: "charge_failed", message: `Invoice is ${settled.status}, not paid.` };
-      }
     } catch (e) {
-      // A decline is an ANSWER, not a crash: the caller can switch to `invoice` or send the
-      // customer to the portal to fix the card.
       return {
         status: "refused",
         reason: "charge_failed",
-        message: e instanceof Error ? e.message : "The card was declined.",
+        message: e instanceof Error ? e.message : "The invoice could not be finalized.",
       };
     }
-    // Credited here rather than left to `invoice.paid`, because an off-session charge is
-    // synchronous: the caller gets `charged` and the balance is already true. The webhook
-    // grants on the same key, so a delivered event cannot double it.
-    //
-    // `grantInvoiceCredits`, the same request the event will send, so it is a no-op there.
-    // Nothing was eaten: `finalizeOutsideWallet` kept the wallet off the invoice.
-    await grantInvoiceCredits(
-      { id: invoice.id, customer: stripeCustomerId, metadata: { org_id: orgId, credits: String(credits) } },
+    return chargeBill(
+      stripeCustomerId,
+      { id: invoice.id, metadata: { org_id: orgId, credits: String(credits) } },
+      credits,
       currency,
     );
-    return { status: "charged", method, credits, invoiceId: invoice.id };
   }
-
-  // method === "invoice" — Stripe sends the bill and collects it.
-  const customer = await stripe.customers.retrieve(stripeCustomerId);
-  const email = !("deleted" in customer && customer.deleted) ? customer.email : null;
-  if (!email) {
-    return {
-      status: "refused",
-      reason: "no_email",
-      message: "Stripe cannot email an invoice to a customer with no email address. Set one with set_billing_profile.",
-    };
-  }
-  await stripe.invoiceItems.create(
-    {
-      customer: stripeCustomerId,
-      currency,
-      amount: credits,
-      description: `Purchase: ${credits} credits`,
-      ...(taxRates ? { tax_rates: taxRates } : {}),
-    },
-    { idempotencyKey: `${key}:item` },
-  );
-  const draft = await stripe.invoices.create(
-    {
-      customer: stripeCustomerId,
-      currency,
-      collection_method: "send_invoice",
-      days_until_due: opts.daysUntilDue ?? 7,
-      auto_advance: false,
-      pending_invoice_items_behavior: "include",
-      description: `Purchase: ${credits} credits`,
-      ...(!taxRates && tax.automaticTax ? { automatic_tax: { enabled: true } } : {}),
-      // `credits` is what the webhook reads to grant them when this is paid — a manual
-      // invoice has `billing_reason: "manual"`, which every other crediting branch ignores.
-      metadata: { org_id: orgId, credits: String(credits) },
-    },
-    { idempotencyKey: `${key}:invoice` },
-  );
-  if (!draft.id) return { status: "refused", reason: "charge_failed", message: "Stripe returned no invoice." };
   // Finalize THEN send: an unfinalized invoice has no number, no hosted page and nothing to
   // pay, and `sendInvoice` on a draft is an error rather than a send.
-  const finalized = await finalizeOutsideWallet(stripeCustomerId, draft.id, currency);
-  // The SEND can fail on its own — an account not yet activated for invoice emails answers
-  // "This invoice cannot be sent right now", which is Stripe's, not the customer's fault.
-  // The invoice is finalized and payable either way, so losing its hosted URL to that error
-  // would be the worst outcome: a real bill exists, and the caller was told only that
-  // something went wrong. Measured against a live test account, which is how it was found.
-  let emailed = true;
-  let sent = finalized;
-  try {
-    sent = await stripe.invoices.sendInvoice(finalized.id!);
-  } catch {
-    emailed = false;
-  }
-  return {
-    status: "invoiced",
-    method: "invoice",
-    credits,
-    invoiceId: sent.id!,
-    hostedInvoiceUrl: sent.hosted_invoice_url ?? finalized.hosted_invoice_url ?? null,
-    dueAt: sent.due_date ? sent.due_date * 1000 : null,
-    emailed,
-  };
+  return sendBill(await finalizeOutsideWallet(stripeCustomerId, invoice.id, currency), credits);
 }
 
 /**

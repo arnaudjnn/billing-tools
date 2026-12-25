@@ -66,6 +66,7 @@ export {
   // AND behind a consuming app's own dialog. `saved_card` is the only one that needs no
   // browser at all; `invoice` is the one that works with no card at all.
   purchaseCredits,
+  DUPLICATE_PURCHASE_WINDOW_MS,
   type PurchaseMethod,
   type PurchaseResult,
   type PortalFlow,
